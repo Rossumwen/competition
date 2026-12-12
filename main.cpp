@@ -1,68 +1,64 @@
 #include <opencv2/opencv.hpp>
 #include <iostream>
 #include <vector>
-#include <string>
 
 using namespace cv;
 using namespace std;
 
 int main() {
-    string imagePath = "test1.jpg";
+    string imagePath = "test1.jpg"; 
     Mat src = imread(imagePath);
     if (src.empty()) {
-        cout << "无法读取图片: " << imagePath << endl;
         return -1;
     }
 
-    Mat hsv, mask;
+    Mat resizedSrc;
+    double scale = 0.5; 
+    resize(src, resizedSrc, Size(), scale, scale);
 
-    GaussianBlur(src, src, Size(5,5), 0);
-    cvtColor(src, hsv, COLOR_BGR2HSV);
+    Mat gray, hsv;
+    cvtColor(resizedSrc, gray, COLOR_BGR2GRAY);
+    cvtColor(resizedSrc, hsv, COLOR_BGR2HSV);
 
-    Scalar lowerGreen(30,30,30);
-    Scalar upperGreen(85, 255, 255);
-    inRange(hsv, lowerGreen, upperGreen, mask);
+    GaussianBlur(gray, gray, Size(9, 9), 2, 2);
 
-    Mat kernel = getStructuringElement(MORPH_ELLIPSE, Size(5, 5));
-    morphologyEx(mask, mask, MORPH_OPEN, kernel);
-    morphologyEx(mask, mask, MORPH_CLOSE, kernel);
+    vector<Vec3f> circles;
+    HoughCircles(gray, circles, HOUGH_GRADIENT, 1, 40, 100, 30, 25, 60);
 
-    vector<vector<Point>> contours;
-    vector<Vec4i> hierarchy;
-    findContours(mask, contours, hierarchy, RETR_EXTERNAL, CHAIN_APPROX_SIMPLE);
-
-    Mat result = src.clone();
+    Mat result = src.clone(); 
     int beadCount = 0;
 
-    for (size_t i = 0; i < contours.size(); i++) {
-        double area = contourArea(contours[i]);
-        
-        if (area < 6000 || area > 30000) continue; 
+    cout << "缩小图上找出的候选圆数量: " << circles.size() << endl;
 
-        double perimeter = arcLength(contours[i], true);
-        double circularity = 4 * CV_PI * area / (perimeter * perimeter);
-        
-        if (circularity < 0.1) continue; 
+    for (size_t i = 0; i < circles.size(); i++) {
+        Point center(cvRound(circles[i][0] / scale), cvRound(circles[i][1] / scale));
+        int radius = cvRound(circles[i][2] / scale);
 
-        Rect boundingRect = cv::boundingRect(contours[i]);
-        rectangle(result, boundingRect, Scalar(0, 0, 255), 2);
+        Point topLeft(center.x - radius, center.y - radius);
+        Point bottomRight(center.x + radius, center.y + radius);
 
+        /* 
+        Rect roiRect(center.x - 10, center.y - 10, 20, 20);
+        if (roiRect.x >= 0 && roiRect.y >= 0 && roiRect.x + roiRect.width < hsv.cols && roiRect.y + roiRect.height < hsv.rows) {
+            Scalar meanHsv = mean(hsv(roiRect));
+            if (meanHsv[0] > 10 && meanHsv[0] < 100 && meanHsv[1] > 20) {
+                rectangle(result, topLeft, bottomRight, Scalar(0, 0, 255), 3);
+                beadCount++;
+            }
+        }
+        */
+
+        rectangle(result, topLeft, bottomRight, Scalar(0, 0, 255), 3);
         beadCount++;
     }
 
-    cout << "识别出的绿色小弹丸数量: " << beadCount << endl;
+    cout << "最终识别出的绿色小弹丸数量: " << beadCount << endl;
     
-    putText(result, "Count: " + to_string(beadCount), Point(20, 40), 
-            FONT_HERSHEY_SIMPLEX, 1.0, Scalar(0, 0, 255), 2);
+    putText(result, "Count: " + to_string(beadCount), Point(50, 100), 
+            FONT_HERSHEY_SIMPLEX, 2.0, Scalar(0, 0, 255), 4);
 
-    string savePathMask = "result_mark_" + imagePath;
-    string savePathResult = "result_final_" + imagePath;
-    
-    imwrite(savePathMask, mask);
-    imwrite(savePathResult, result);
-    
-    cout << "掩码图已保存至: " << savePathMask << endl;
-    cout << "识别结果图已保存至: " << savePathResult << endl;
+    imwrite("result1.jpg", result);
+    cout << "结果图已保存至 final_hough_test1.jpg" << endl;
 
     return 0;
 }
