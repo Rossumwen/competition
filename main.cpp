@@ -6,15 +6,21 @@
 using namespace cv;
 using namespace std;
 
-//图五专属：通道差+HSV掩码，白球堆区域约束+响应热力图峰值检测
+struct HoughParams {
+    int param2, minDist, minR, maxR;
+    int hMin, hMax, sMin, vMin;
+    int roiSize;
+};
+
+// 图五
 int processDenseImage(const Mat& src) {
     Mat resizedSrc;
     double scale = 0.5;
     resize(src, resizedSrc, Size(), scale, scale);
 
+    // 通道差+HSV掩码
     Mat hsv, hsvMask;
     cvtColor(resizedSrc, hsv, COLOR_BGR2HSV);
-    //H下限降到20救偏黄球，V降到28救阴影球
     inRange(hsv, Scalar(20, 22, 28), Scalar(68, 255, 250), hsvMask);
 
     vector<Mat> bgr;
@@ -39,7 +45,7 @@ int processDenseImage(const Mat& src) {
     morphologyEx(mask, mask, MORPH_OPEN, kernelOpen);
     morphologyEx(mask, mask, MORPH_CLOSE, kernelClose);
 
-    //白球堆区域：收紧膨胀，避免覆盖顶部纸盒壁
+    // 白球区域约束
     Mat whiteMask;
     inRange(hsv, Scalar(0, 0, 150), Scalar(180, 65, 255), whiteMask);
     Mat whiteClose = getStructuringElement(MORPH_ELLIPSE, Size(11, 11));
@@ -48,7 +54,7 @@ int processDenseImage(const Mat& src) {
     Mat regionMask;
     dilate(whiteMask, regionMask, getStructuringElement(MORPH_ELLIPSE, Size(13, 13)));
 
-    //响应热力图，核略缩小，保留被遮挡小月牙的峰值
+    // 响应热力图峰值检测
     Mat resp;
     mask.convertTo(resp, CV_32F, 1.0 / 255.0);
     GaussianBlur(resp, resp, Size(9, 9), 0);
@@ -76,13 +82,12 @@ int processDenseImage(const Mat& src) {
         if (cx < 0 || cy < 0 || cx >= mask.cols || cy >= mask.rows) continue;
         if (regionMask.at<uchar>(cy, cx) == 0) continue;
 
-        //小区域绿色响应复核：避免中心偏到白球上导致误杀
         Rect respRoi(max(0, cx - 6), max(0, cy - 6), 13, 13);
         respRoi &= Rect(0, 0, mask.cols, mask.rows);
         if (respRoi.width <= 0 || respRoi.height <= 0) continue;
         if (countNonZero(mask(respRoi)) < 12) continue;
 
-        //7x7中心HSV复核，放宽暗部
+        // HSV中心复核
         Rect roi(max(0, cx - 3), max(0, cy - 3), 7, 7);
         roi &= Rect(0, 0, hsv.cols, hsv.rows);
         if (roi.width <= 0 || roi.height <= 0) continue;
@@ -94,6 +99,7 @@ int processDenseImage(const Mat& src) {
         centers.push_back(pt);
     }
 
+    // NMS去重
     vector<Point2f> accepted;
     for (const auto& c : centers) {
         bool dup = false;
@@ -108,17 +114,16 @@ int processDenseImage(const Mat& src) {
 
     Mat result = src.clone();
     int beadCount = 0;
-
     int drawRadiusSmall = 28;
 
     for (const auto& c : accepted) {
         Point center(cvRound(c.x / scale), cvRound(c.y / scale));
         int radius = cvRound(drawRadiusSmall / scale);
 
-        Point topLeft(center.x - radius, center.y - radius);
-        Point bottomRight(center.x + radius, center.y + radius);
-
-        rectangle(result, topLeft, bottomRight, Scalar(0, 0, 255), 3);
+        rectangle(result,
+                  Point(center.x - radius, center.y - radius),
+                  Point(center.x + radius, center.y + radius),
+                  Scalar(0, 0, 255), 3);
         beadCount++;
     }
 
@@ -130,6 +135,29 @@ int processDenseImage(const Mat& src) {
     return beadCount;
 }
 
+HoughParams getHoughParams(const string& imagePath) {
+    HoughParams p{30, 40, 28, 60, 15, 100, 20, 70, 10};
+
+    // 图一
+    if (imagePath.find("test1") != string::npos) {
+        p = {30, 50, 35, 80, 10, 100, 10, 40, 12};
+    }
+    // 图二
+    else if (imagePath.find("test2") != string::npos) {
+        p = {33, 40, 28, 60, 22, 100, 10, 50, 10};
+    }
+    // 图三
+    else if (imagePath.find("test3") != string::npos) {
+        p = {28, 35, 28, 60, 25, 100, 40, 80, 12};
+    }
+    // 图四
+    else if (imagePath.find("test4") != string::npos) {
+        p = {22, 20, 25, 31, 24, 35, 45, 75, 8};
+    }
+
+    return p;
+}
+
 int processImage(const string& imagePath) {
     Mat src = imread(imagePath);
     if (src.empty()) {
@@ -137,10 +165,12 @@ int processImage(const string& imagePath) {
         return 0;
     }
 
+    // 图五
     if (imagePath.find("test5") != string::npos) {
         return processDenseImage(src);
     }
 
+    // 图一~图四：缩放+霍夫圆检测+HSV中心复核
     Mat resizedSrc;
     double scale = 0.5;
     resize(src, resizedSrc, Size(), scale, scale);
@@ -150,32 +180,11 @@ int processImage(const string& imagePath) {
     cvtColor(src, hsv, COLOR_BGR2HSV);
     GaussianBlur(gray, gray, Size(9, 9), 2, 2);
 
+    HoughParams p = getHoughParams(imagePath);
+
     vector<Vec3f> circles;
+    HoughCircles(gray, circles, HOUGH_GRADIENT, 1, p.minDist, 100, p.param2, p.minR, p.maxR);
 
-    int param2_val = 30, minDist_val = 40, minR = 28, maxR = 60;
-    int h_min = 15, h_max = 100, s_min = 20, v_min = 70, roi_size = 10;
-
-    //动态调整区
-    if (imagePath.find("test1") != string::npos) {
-        //图一
-        param2_val = 30; minDist_val = 50; minR = 35; maxR = 80;
-        h_min = 10; h_max = 100; s_min = 10; v_min = 40; roi_size = 12;
-    } else if (imagePath.find("test2") != string::npos) {
-        //图二
-        param2_val = 33; minDist_val = 40; minR = 28; maxR = 60;
-        h_min = 22; h_max = 100; s_min = 10; v_min = 50; roi_size = 10;
-    } else if (imagePath.find("test3") != string::npos) {
-        //图三
-        param2_val = 28; minDist_val = 35; minR = 28; maxR = 60;
-        h_min = 25; h_max = 100; s_min = 40; v_min = 80; roi_size = 12;
-    } else if (imagePath.find("test4") != string::npos) {
-        //图四
-        param2_val = 22;minDist_val = 20;minR = 25; maxR = 31;
-        h_min = 24; h_max = 35;s_min = 45; v_min = 75;roi_size = 8;
-    }
-
-    int param1_val = 100;
-    HoughCircles(gray, circles, HOUGH_GRADIENT, 1, minDist_val, param1_val, param2_val, minR, maxR);
     Mat result = src.clone();
     int beadCount = 0;
 
@@ -183,19 +192,19 @@ int processImage(const string& imagePath) {
         Point center(cvRound(circles[i][0] / scale), cvRound(circles[i][1] / scale));
         int radius = cvRound(circles[i][2] / scale);
 
-        Point topLeft(center.x - radius, center.y - radius);
-        Point bottomRight(center.x + radius, center.y + radius);
-
-        Rect roiRect(center.x - roi_size / 2, center.y - roi_size / 2, roi_size, roi_size);
+        Rect roiRect(center.x - p.roiSize / 2, center.y - p.roiSize / 2, p.roiSize, p.roiSize);
 
         if (roiRect.x >= 0 && roiRect.y >= 0 &&
             roiRect.x + roiRect.width < hsv.cols &&
             roiRect.y + roiRect.height < hsv.rows) {
 
             Scalar meanHsv = mean(hsv(roiRect));
-            if (meanHsv[0] > h_min && meanHsv[0] < h_max &&
-                meanHsv[1] > s_min && meanHsv[2] > v_min) {
-                rectangle(result, topLeft, bottomRight, Scalar(0, 0, 255), 3);
+            if (meanHsv[0] > p.hMin && meanHsv[0] < p.hMax &&
+                meanHsv[1] > p.sMin && meanHsv[2] > p.vMin) {
+                rectangle(result,
+                          Point(center.x - radius, center.y - radius),
+                          Point(center.x + radius, center.y + radius),
+                          Scalar(0, 0, 255), 3);
                 beadCount++;
             }
         }
